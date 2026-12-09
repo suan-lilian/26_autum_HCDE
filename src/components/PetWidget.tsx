@@ -739,18 +739,14 @@ export default function PetWidget({
     <div
       className="pet-body"
       onPointerDown={draggable ? startDrag : undefined}
+      aria-label={pet.name}
       title={
         draggable
-          ? tr("클릭: 대화 / 드래그: 이동", "Click: chat / Drag: move")
-          : undefined
+          ? tr(`${pet.name} · 클릭: 대화 / 드래그: 이동`, `${pet.name} · Click: chat / Drag: move`)
+          : pet.name
       }
     >
       <PetSprite pet={pet} />
-      <div className="pet-stats">
-        <div>
-          <b>{pet.name}</b>
-        </div>
-      </div>
     </div>
   );
 
