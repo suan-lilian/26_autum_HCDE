@@ -8,7 +8,6 @@ import {
   getAI,
   getGenerativeModel,
   Schema,
-  ThinkingLevel,
 } from "firebase/ai";
 import { getBlob, ref as storageRef } from "firebase/storage";
 import { app, storage } from "../firebase";
@@ -112,11 +111,11 @@ export async function draftAxesFromPdf(
 }
 
 // ───────────────────────── 펫 대화 (Gemini) ─────────────────────────
-// 규칙으로 못 알아들은 말만 Gemini가 받아요. 비용이 새지 않게:
-//  - 생각(thinking) 최소, 답은 최대 400토큰
-//  - 최근 대화 6개 + 서재 요약(논문 제목 최대 15개)만 보내요
-//  - 하루 PET_DAILY_LIMIT번까지만 (브라우저 localStorage 기준). 넘으면 규칙 기반 안내로 돌아가요.
-export const PET_DAILY_LIMIT = 40;
+// 펫 대화는 petAgent.ts의 도구 호출 루프가 맡아요. 비용이 새지 않게:
+//  - 한 번 말 걸 때 모델 호출은 최대 MAX_STEPS+1번, 답은 최대 600토큰
+//  - 최근 대화 6개만 보내고, 서재는 필요할 때 도구로 꺼내 봐요
+//  - 하루 PET_DAILY_LIMIT번(모델 호출 기준, 브라우저 localStorage)까지만. 넘으면 규칙 기반 안내로 돌아가요.
+export const PET_DAILY_LIMIT = 80;
 const USAGE_KEY = "petAiUsage";
 
 type Usage = { day: string; calls: number; tokens: number };
@@ -130,7 +129,7 @@ export function getPetAiUsage(): Usage {
   }
   return { day: today(), calls: 0, tokens: 0 };
 }
-function addPetAiUsage(tokens: number) {
+export function addPetAiUsage(tokens: number) {
   const u = getPetAiUsage();
   localStorage.setItem(
     USAGE_KEY,
@@ -140,90 +139,21 @@ function addPetAiUsage(tokens: number) {
 
 export class PetAiLimitError extends Error {}
 
-let chatModel: ReturnType<typeof getGenerativeModel> | null = null;
-function getChatModel() {
-  if (!chatModel) {
-    const ai = getAI(app, { backend: new AgentPlatformBackend(LOCATION) });
-    chatModel = getGenerativeModel(ai, {
-      model: MODEL,
-      generationConfig: {
-        maxOutputTokens: 400,
-        temperature: 0.8,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        responseMimeType: "application/json",
-        responseSchema: Schema.object({
-          properties: {
-            reply: Schema.string({ description: "펫의 답 (짧게, 1~4문장)" }),
-            searchQuery: Schema.string({
-              description:
-                "사용자가 특정 논문을 찾거나 서재에 넣고 싶어 하면 검색할 논문 제목/키워드. 아니면 빈 문자열",
-            }),
-          },
-          optionalProperties: ["searchQuery"],
-        }),
-      },
-    });
-  }
-  return chatModel;
-}
-
-const TONE_PROMPT: Record<PetTone, { ko: string; en: string }> = {
+export const TONE_PROMPT: Record<PetTone, { ko: string; en: string }> = {
   friendly: { ko: "다정하고 밝은 해요체", en: "warm and cheerful" },
   calm: { ko: "차분하고 담백한 해요체, 이모지는 거의 쓰지 않기", en: "calm and concise, almost no emoji" },
   playful: { ko: "장난스럽고 귀여운 반말", en: "playful and cute, casual" },
 };
 
-export interface PetChatCtx {
-  petName: string;
-  tone?: PetTone;
-  personaNote?: string;
-  papers: Paper[];
-  history: { role: "user" | "pet"; text: string }[];
+/** 펫 에이전트가 쓰는 Gemini 모델 설정 (같은 백엔드·모델) */
+export function petAiBackend() {
+  return { ai: getAI(app, { backend: new AgentPlatformBackend(LOCATION) }), model: MODEL };
 }
 
-export async function petChat(
-  input: string,
-  ctx: PetChatCtx,
-): Promise<{ reply: string; searchQuery: string | null }> {
-  if (getPetAiUsage().calls >= PET_DAILY_LIMIT) throw new PetAiLimitError();
-  const en = getLang() === "en";
-  const lib = ctx.papers
-    .slice(0, 15)
-    .map(
-      (p) =>
-        `- ${p.title}${p.year ? ` (${p.year})` : ""} [${p.readStatus}${p.hasPdf ? "" : ", no PDF"}]`,
-    )
-    .join("\n");
-  const system = `You are ${ctx.petName}, a small, cheerful research pet living in a paper-reading app called PlzReadPaper.
-You grow when the user adds papers, reads them, and writes notes. Help the user think about their research and papers.
-Reply in ${en ? "English" : "Korean"}, 1-4 short sentences, at most one emoji. Tone: ${TONE_PROMPT[ctx.tone ?? "friendly"][en ? "en" : "ko"]}. Never make up paper details you don't know.${
-    ctx.personaNote?.trim()
-      ? `\nThe user described how they want you to be (follow it unless it conflicts with the rules above): "${ctx.personaNote.trim().slice(0, 300)}"`
-      : ""
-  }
-If the user wants to find or add a specific paper, put its title or keywords in searchQuery.
-The user's library (${ctx.papers.length} papers${ctx.papers.length > 15 ? ", first 15 shown" : ""}):
-${lib || "(empty)"}`;
-  const history = ctx.history
-    .slice(-6)
-    .map((m) => `${m.role === "user" ? "User" : ctx.petName}: ${m.text.slice(0, 400)}`)
-    .join("\n");
-  const prompt = `${system}\n\nRecent chat:\n${history || "(none)"}\n\nUser: ${input.slice(0, 1000)}`;
-
-  let text: string;
-  try {
-    const res = await getChatModel().generateContent(prompt);
-    addPetAiUsage(res.response.usageMetadata?.totalTokenCount ?? 0);
-    text = res.response.text();
-  } catch (e) {
-    const m = (e as Error).message ?? "";
-    if (/429|quota|RESOURCE_EXHAUSTED/i.test(m))
-      throw new Error(tr("Gemini 사용량 한도에 걸렸어요. 잠시 후 다시 말 걸어 주세요.", "Hit the Gemini usage limit. Try again in a moment."));
-    throw new Error(tr(`Gemini가 답하지 못했어요: ${m}`, `Gemini couldn't reply: ${m}`));
-  }
-  const parsed = JSON.parse(text) as { reply?: string; searchQuery?: string };
-  return {
-    reply: (parsed.reply ?? "").trim() || "…",
-    searchQuery: parsed.searchQuery?.trim() || null,
-  };
+/** Gemini 에러를 사람이 읽을 말로 바꿔요 */
+export function petAiError(e: unknown): Error {
+  const m = (e as Error)?.message ?? "";
+  if (/429|quota|RESOURCE_EXHAUSTED/i.test(m))
+    return new Error(tr("Gemini 사용량 한도에 걸렸어요. 잠시 후 다시 말 걸어 주세요.", "Hit the Gemini usage limit. Try again in a moment."));
+  return new Error(tr(`Gemini가 답하지 못했어요: ${m}`, `Gemini couldn't reply: ${m}`));
 }

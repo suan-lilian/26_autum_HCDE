@@ -1,11 +1,11 @@
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore'
 import { db } from '../firebase'
-import type { Paper, PetAction, PetMessage, PetState } from '../types'
+import type { Annotation, Paper, PetAction, PetMessage, PetState } from '../types'
 import { col } from './db'
 import { tr } from './i18n'
 import { getOpenAccessPdf, getPaper, parseIdentifier, S2BusyError, S2NotFoundError, searchPapers, type S2Paper } from './s2'
 import { getCrossrefByDoi, searchCrossref, type Candidate } from './crossref'
-import { PetAiLimitError, petChat } from './ai'
+import { petAgent, type PetFocus } from './petAgent'
 
 /** sessionId가 없는 예전 메시지들을 묶는 세션 id */
 export const LEGACY_SESSION = 'legacy'
@@ -73,13 +73,12 @@ function toCandidate(p: S2Paper | Candidate) {
 const ADD_WORDS = /(논문\s*)?(추가|넣어|찾아|검색|add|search|find)(해\s*줘|줘|해|하기)?(\s+(the\s+)?paper\b)?/gi
 
 /**
- * 펫과의 대화. 규칙 기반으로 의도를 파악해요:
- *  - DOI / arXiv / S2 링크 → add_paper (바로 그 논문)
- *  - "pdf" 포함 → find_pdf (PDF 없는 논문의 공개 PDF 찾기)
- *  - "상태 / 레벨" → 펫 상태
- *  - "추가 / 찾아줘 / 검색" → add_paper (제목 검색)
+ * 펫과의 대화.
+ *  - DOI / arXiv / S2 링크 → 바로 그 논문을 제안 (규칙, 모델 안 씀)
+ *  - 나머지 → petAgent: 모델이 도구를 골라 쓰고 결과를 보며 몇 번 반복한 뒤 답해요
+ *  - 에이전트를 못 쓰면(하루 한도, API 꺼짐 등) 예전 규칙으로: "pdf", "상태", "추가/찾아줘"
  */
-export async function handleUserMessage(uid: string, text: string, ctx: { sessionId: string; papers: Paper[]; pet: PetState | null; history?: Pick<PetMessage, 'role' | 'text'>[] }) {
+export async function handleUserMessage(uid: string, text: string, ctx: { sessionId: string; papers: Paper[]; annotations?: Annotation[]; pet: PetState | null; history?: Pick<PetMessage, 'role' | 'text'>[]; focus?: PetFocus; onStep?: (label: string) => void }) {
   const sid = ctx.sessionId
   await say(uid, sid, 'user', text)
   const t = text.trim()
@@ -100,6 +99,29 @@ export async function handleUserMessage(uid: string, text: string, ctx: { sessio
         })
       }
       return
+    }
+
+    if (ctx.pet) {
+      try {
+        const r = await petAgent(t, {
+          pet: ctx.pet,
+          papers: ctx.papers,
+          annotations: ctx.annotations ?? [],
+          history: ctx.history ?? [],
+          focus: ctx.focus,
+          onStep: ctx.onStep,
+        })
+        if (import.meta.env.DEV) console.debug('[petAgent]', r.trace)
+        await say(uid, sid, 'pet', r.reply, {
+          action: r.candidates ? 'add_paper' : r.relatedPaperId ? 'find_pdf' : null,
+          relatedPaperId: r.relatedPaperId,
+          ...(r.candidates ? { candidates: r.candidates } : {}),
+        })
+        return
+      } catch (e) {
+        // 한도 초과·API 꺼짐 등 → 아래 규칙으로 처리해요
+        console.warn('[petAgent] fallback to rules:', e)
+      }
     }
 
     if (/pdf/i.test(t)) {
@@ -137,8 +159,8 @@ export async function handleUserMessage(uid: string, text: string, ctx: { sessio
           sid,
           'pet',
           tr(
-            `나는 지금 ${pet.stage === 'egg' ? '알' : pet.stage === 'baby' ? '아기' : '어른'}이에요. 서재에 논문 ${ctx.papers.length}편, 다 읽은 건 ${ctx.papers.filter((p) => p.readStatus === 'done').length}편이에요.`,
-            `I'm ${pet.stage === 'egg' ? 'an egg' : pet.stage === 'baby' ? 'a baby' : 'a grown-up'} right now. You have ${ctx.papers.length} papers, ${ctx.papers.filter((p) => p.readStatus === 'done').length} read.`,
+            `서재에 논문 ${ctx.papers.length}편, 다 읽은 건 ${ctx.papers.filter((p) => p.readStatus === 'done').length}편이에요.`,
+            `You have ${ctx.papers.length} papers, ${ctx.papers.filter((p) => p.readStatus === 'done').length} read.`,
           ),
         )
       }
@@ -155,24 +177,6 @@ export async function handleUserMessage(uid: string, text: string, ctx: { sessio
       }
       await searchAndOffer(uid, sid, q)
       return
-    }
-
-    // 규칙으로 못 알아들은 말은 Gemini가 답해요 (하루 한도를 넘으면 예전 규칙으로)
-    if (ctx.pet) {
-      try {
-        const r = await petChat(t, {
-          petName: ctx.pet.name,
-          tone: ctx.pet.tone,
-          personaNote: ctx.pet.personaNote,
-          papers: ctx.papers,
-          history: ctx.history ?? [],
-        })
-        await say(uid, sid, 'pet', r.reply)
-        if (r.searchQuery) await searchAndOffer(uid, sid, r.searchQuery)
-        return
-      } catch (e) {
-        if (!(e instanceof PetAiLimitError)) throw e
-      }
     }
 
     // 예전 규칙: 긴 문장은 논문 제목으로 보고 검색해요

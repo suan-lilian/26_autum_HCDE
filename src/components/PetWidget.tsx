@@ -13,6 +13,7 @@ import {
 } from "../lib/pet";
 import { useCollection } from "../lib/hooks";
 import { getLang, tr } from "../lib/i18n";
+import type { PetFocus } from "../lib/petAgent";
 import { getPaper } from "../lib/s2";
 import {
   AXES,
@@ -34,6 +35,8 @@ interface Props {
   links: Link[];
   onOpenPaper: (paperId: string) => void;
   onOpenAnnotation: (annotationId: string) => void;
+  /** 사용자가 지금 보고 있는 것 (열린 PDF, 그래프에서 고른 노드) */
+  focus?: PetFocus;
 }
 
 type Nudge = {
@@ -51,36 +54,7 @@ const docPip = (): DocPip | undefined =>
     .documentPictureInPicture;
 
 function PetSprite({ pet, size = 64 }: { pet: PetState; size?: number }) {
-  if (pet.stage === "egg") {
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 64 64"
-        className="pet-sprite egg"
-      >
-        <ellipse
-          cx="32"
-          cy="36"
-          rx="18"
-          ry="23"
-          fill="#fff6dc"
-          stroke="#3a3a3a"
-          strokeWidth="2"
-        />
-        <path
-          d="M18 34 l6 -4 l6 5 l6 -5 l6 5 l6 -4"
-          fill="none"
-          stroke={pet.color ?? "#e0b44c"}
-          strokeWidth="2"
-        />
-        <circle cx="26" cy="44" r="2" fill="#3a3a3a" />
-        <circle cx="38" cy="44" r="2" fill="#3a3a3a" />
-      </svg>
-    );
-  }
-  const grown = pet.stage === "grown";
-  const body = pet.color ?? (grown ? "#ffd166" : "#ffe39a");
+  const body = pet.color ?? "#ffe39a";
   return (
     <svg
       width={size}
@@ -88,19 +62,11 @@ function PetSprite({ pet, size = 64 }: { pet: PetState; size?: number }) {
       viewBox="0 0 64 64"
       className={`pet-sprite ${pet.mood}`}
     >
-      {grown && (
-        <path
-          d="M22 14 q4 -10 10 -2 q6 -8 10 2"
-          fill="#f4a259"
-          stroke="#3a3a3a"
-          strokeWidth="2"
-        />
-      )}
       <ellipse
         cx="32"
         cy="38"
-        rx={grown ? 22 : 18}
-        ry={grown ? 20 : 17}
+        rx="18"
+        ry="17"
         fill={body}
         stroke="#3a3a3a"
         strokeWidth="2"
@@ -143,10 +109,12 @@ export default function PetWidget({
   links,
   onOpenPaper,
   onOpenAnnotation,
+  focus,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [thinking, setThinking] = useState(false);
+  const [step, setStep] = useState<string | null>(null);
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -164,21 +132,6 @@ export default function PetWidget({
   const lastNudge = useRef<string | null>(null);
 
   // ── 먼저 말 걸기: 지금 서재 상황을 보고 가끔 한마디 해요
-  const lastStage = useRef<string | null>(null);
-  useEffect(() => {
-    if (!pet) return;
-    if (lastStage.current != null && pet.stage !== lastStage.current) {
-      setNudge({
-        key: "stage",
-        text:
-          pet.stage === "baby"
-            ? tr("알에서 깨어났어요! 🐣", "I hatched! 🐣")
-            : tr("저 다 자랐어요! 🎉", "I'm all grown up! 🎉"),
-      });
-    }
-    lastStage.current = pet.stage;
-  }, [pet]);
-
   // ── 대화 세션: 메시지를 sessionId로 묶어요 (최근 대화가 위로)
   const customTitles = useCollection<PetSession>(uid, "petSessions");
   const sessions = useMemo(() => {
@@ -364,6 +317,51 @@ export default function PetWidget({
     };
   }, [!!pet, open, pipWin]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 논문 PDF를 열면 펫이 알아채고 한마디 해요 (같은 논문을 연달아 열면 한 번만)
+  const greeted = useRef<string | null>(null);
+  const openPaperId = focus?.openPaperId ?? null;
+  useEffect(() => {
+    if (!pet || !openPaperId || greeted.current === openPaperId) return;
+    const p = papers.find((x) => x.paperId === openPaperId);
+    if (!p) return;
+    greeted.current = openPaperId;
+    if (open) return; // 대화창이 열려 있으면 말풍선은 안 띄워요
+    const title = short(p.title);
+    const text =
+      p.readStatus === "done"
+        ? tr(
+            `오, 「${title}」 다시 보는 거예요? 👀 다시 보니 뭐가 눈에 띄는지 알려줘요.`,
+            `Oh, back to “${title}”? 👀 Tell me what stands out this time.`,
+          )
+        : p.readStatus === "reading"
+          ? tr(
+              `「${title}」 이어서 읽는군요! 옆에서 같이 볼게요 👀`,
+              `Back to “${title}”! I'll read along with you 👀`,
+            )
+          : tr(
+              `지금 「${title}」 보고 있네요! 👀 궁금한 거 있으면 물어봐요.`,
+              `You're reading “${title}”! 👀 Ask me anything about it.`,
+            );
+    const t = window.setTimeout(() => {
+      lastNudge.current = "focus:" + openPaperId;
+      setNudge({
+        key: "focus:" + openPaperId,
+        text,
+        action: {
+          label: tr("핵심 요약", "Summarize"),
+          run: () =>
+            ask(
+              tr(
+                "이 논문 핵심만 짧게 요약해줘",
+                "Briefly summarize the key points of this paper",
+              ),
+            ),
+        },
+      });
+    }, 800);
+    return () => clearTimeout(t);
+  }, [openPaperId, !!pet]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // 말풍선은 12초 뒤 저절로 사라져요 (마우스 올리면 유지)
   useEffect(() => {
     if (!nudge || hover) return;
@@ -390,11 +388,15 @@ export default function PetWidget({
       await handleUserMessage(uid, t, {
         sessionId: ensureSid(),
         papers,
+        annotations,
         pet,
         history: current.slice(-6),
+        focus,
+        onStep: setStep,
       });
     } finally {
       setThinking(false);
+      setStep(null);
     }
   }
 
@@ -430,11 +432,15 @@ export default function PetWidget({
       await handleUserMessage(uid, t, {
         sessionId: ensureSid(),
         papers,
+        annotations,
         pet,
         history: current.slice(-6),
+        focus,
+        onStep: setStep,
       });
     } finally {
       setThinking(false);
+      setStep(null);
     }
   }
 
@@ -647,8 +653,8 @@ export default function PetWidget({
             {current.length === 0 && (
               <div className="bubble from-pet">
                 {tr(
-                  `안녕하세요! 저는 ${pet.name}예요. 논문을 추가하고 읽을수록 자라요 🥚`,
-                  `Hi! I'm ${pet.name}. I grow as you add and read papers 🥚`,
+                  `안녕하세요! 저는 ${pet.name}예요.`,
+                  `Hi! I'm ${pet.name}.`,
                 )}
               </div>
             )}
@@ -704,7 +710,11 @@ export default function PetWidget({
                   )}
               </div>
             ))}
-            {thinking && <div className="bubble from-pet">…</div>}
+            {thinking && (
+              <div className="bubble from-pet thinking">
+                {step ? `${step}…` : "…"}
+              </div>
+            )}
           </div>
           <form className="row pet-input" onSubmit={send}>
             <textarea
@@ -742,7 +752,10 @@ export default function PetWidget({
       aria-label={pet.name}
       title={
         draggable
-          ? tr(`${pet.name} · 클릭: 대화 / 드래그: 이동`, `${pet.name} · Click: chat / Drag: move`)
+          ? tr(
+              `${pet.name} · 클릭: 대화 / 드래그: 이동`,
+              `${pet.name} · Click: chat / Drag: move`,
+            )
           : pet.name
       }
     >
@@ -863,11 +876,7 @@ function PetSettings({
     <form className="pet-settings" onSubmit={save}>
       <div className="pet-settings-preview">
         <PetSprite
-          pet={{
-            ...pet,
-            color,
-            stage: pet.stage === "egg" ? "baby" : pet.stage,
-          }}
+          pet={{ ...pet, color }}
           size={56}
         />
       </div>

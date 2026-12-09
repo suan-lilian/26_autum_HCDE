@@ -343,6 +343,10 @@ function Workspace({ user }: { user: User }) {
             links={links}
             onOpenPaper={(id) => setSelection({ kind: "paper", id })}
             onOpenAnnotation={(id) => setSelection({ kind: "annotation", id })}
+            focus={{
+              openPaperId: reader && readerPaper?.hasPdf ? reader.paperId : null,
+              selection,
+            }}
           />
           {toast && <div className="toast">{toast}</div>}
         </main>
