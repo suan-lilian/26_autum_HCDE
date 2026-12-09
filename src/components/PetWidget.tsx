@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { addPaperByDoi, addPaperFromS2, updatePet } from '../lib/db'
-import { handleUserMessage, markMessagePaper, petSay } from '../lib/pet'
-import { tr } from '../lib/i18n'
+import { deleteSession, handleUserMessage, LEGACY_SESSION, markMessagePaper, newSessionId, petSay, renameSession, sessionOf } from '../lib/pet'
+import { useCollection } from '../lib/hooks'
+import { getLang, tr } from '../lib/i18n'
 import { getPaper } from '../lib/s2'
-import { AXES, type Annotation, type Link, type Paper, type PetMessage, type PetState } from '../types'
+import { AXES, type Annotation, type Link, type Paper, type PetMessage, type PetSession, type PetState, type PetTone } from '../types'
 
 interface Props {
   uid: string
@@ -30,14 +31,14 @@ function PetSprite({ pet, size = 64 }: { pet: PetState; size?: number }) {
     return (
       <svg width={size} height={size} viewBox="0 0 64 64" className="pet-sprite egg">
         <ellipse cx="32" cy="36" rx="18" ry="23" fill="#fff6dc" stroke="#3a3a3a" strokeWidth="2" />
-        <path d="M18 34 l6 -4 l6 5 l6 -5 l6 5 l6 -4" fill="none" stroke="#e0b44c" strokeWidth="2" />
+        <path d="M18 34 l6 -4 l6 5 l6 -5 l6 5 l6 -4" fill="none" stroke={pet.color ?? '#e0b44c'} strokeWidth="2" />
         <circle cx="26" cy="44" r="2" fill="#3a3a3a" />
         <circle cx="38" cy="44" r="2" fill="#3a3a3a" />
       </svg>
     )
   }
   const grown = pet.stage === 'grown'
-  const body = grown ? '#ffd166' : '#ffe39a'
+  const body = pet.color ?? (grown ? '#ffd166' : '#ffe39a')
   return (
     <svg width={size} height={size} viewBox="0 0 64 64" className={`pet-sprite ${pet.mood}`}>
       {grown && <path d="M22 14 q4 -10 10 -2 q6 -8 10 2" fill="#f4a259" stroke="#3a3a3a" strokeWidth="2" />}
@@ -78,14 +79,76 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
   const lastNudge = useRef<string | null>(null)
 
   // ── 먼저 말 걸기: 지금 서재 상황을 보고 가끔 한마디 해요
-  const lastLevel = useRef<number | null>(null)
+  const lastStage = useRef<string | null>(null)
   useEffect(() => {
     if (!pet) return
-    if (lastLevel.current != null && pet.level > lastLevel.current) {
-      setNudge({ key: 'level', text: tr(`레벨 업! 이제 Lv.${pet.level}이에요 🎉`, `Level up! I'm Lv.${pet.level} now 🎉`) })
+    if (lastStage.current != null && pet.stage !== lastStage.current) {
+      setNudge({
+        key: 'stage',
+        text: pet.stage === 'baby' ? tr('알에서 깨어났어요! 🐣', 'I hatched! 🐣') : tr('저 다 자랐어요! 🎉', "I'm all grown up! 🎉"),
+      })
     }
-    lastLevel.current = pet.level
+    lastStage.current = pet.stage
   }, [pet])
+
+  // ── 대화 세션: 메시지를 sessionId로 묶어요 (최근 대화가 위로)
+  const customTitles = useCollection<PetSession>(uid, 'petSessions')
+  const sessions = useMemo(() => {
+    const named = new Map(customTitles.map((x) => [x.sessionId, x.title]))
+    const by = new Map<string, PetMessage[]>()
+    for (const m of messages) {
+      const k = sessionOf(m)
+      if (!by.has(k)) by.set(k, [])
+      by.get(k)!.push(m)
+    }
+    return [...by.entries()]
+      .map(([id, msgs]) => ({
+        id,
+        msgs,
+        renamed: named.has(id),
+        title: named.get(id) ?? (id === LEGACY_SESSION ? tr('이전 대화', 'Earlier chat') : msgs.find((m) => m.role === 'user')?.text ?? msgs[0].text),
+        last: msgs[msgs.length - 1].createdAt?.toMillis?.() ?? 0,
+      }))
+      .sort((a, b) => b.last - a.last)
+  }, [messages, customTitles])
+  const [sessionId, setSessionIdState] = useState<string | null>(() => localStorage.getItem('paperpet.petSession'))
+  const setSessionId = (id: string) => {
+    localStorage.setItem('paperpet.petSession', id)
+    setSessionIdState(id)
+  }
+  // 저장된 세션이 없으면 가장 최근 대화로, 대화가 아예 없으면 새 대화로 시작해요
+  const sid = sessionId ?? sessions[0]?.id ?? null
+  const [view, setView] = useState<'chat' | 'list' | 'settings'>('chat')
+  const showList = view === 'list'
+  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null)
+  const cancelEdit = useRef(false)
+  async function saveTitle() {
+    if (!editing || cancelEdit.current) {
+      cancelEdit.current = false
+      return
+    }
+    const e = editing
+    setEditing(null)
+    await renameSession(uid, e.id, e.title)
+  }
+  const current = sessions.find((x) => x.id === sid)?.msgs ?? []
+  function startNew() {
+    setSessionId(newSessionId())
+    setView('chat')
+  }
+  async function removeSession(id: string, title: string) {
+    const target = sessions.find((x) => x.id === id)
+    if (!target) return
+    if (!confirm(tr(`「${short(title)}」 대화를 지울까요? 되돌릴 수 없어요.`, `Delete the chat “${short(title)}”? This can't be undone.`))) return
+    await deleteSession(uid, id, target.msgs)
+    if (id === sid) setSessionId(newSessionId())
+  }
+  const ensureSid = () => {
+    if (sid) return sid
+    const id = newSessionId()
+    setSessionId(id)
+    return id
+  }
 
   const ctxRef = useRef({ papers, annotations, links })
   useEffect(() => {
@@ -160,7 +223,7 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight })
-  }, [messages.length, open, pipWin])
+  }, [current.length, open, pipWin, sid, view])
 
   // 바깥 창은 앱을 떠나면 같이 닫아요
   useEffect(() => () => pipWin?.close(), [pipWin])
@@ -171,9 +234,10 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
   async function ask(t: string) {
     setNudge(null)
     setOpen(true)
+    setView('chat')
     setThinking(true)
     try {
-      await handleUserMessage(uid, t, { papers, pet })
+      await handleUserMessage(uid, t, { sessionId: ensureSid(), papers, pet, history: current.slice(-6) })
     } finally {
       setThinking(false)
     }
@@ -206,7 +270,7 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
     setText('')
     setThinking(true)
     try {
-      await handleUserMessage(uid, t, { papers, pet })
+      await handleUserMessage(uid, t, { sessionId: ensureSid(), papers, pet, history: current.slice(-6) })
     } finally {
       setThinking(false)
     }
@@ -227,7 +291,7 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
       await markMessagePaper(uid, m.messageId, paperId)
       onOpenPaper(paperId)
     } catch (e) {
-      await petSay(uid, tr(`앗, 추가하지 못했어요: ${(e as Error).message}`, `Oops, couldn't add it: ${(e as Error).message}`))
+      await petSay(uid, sessionOf(m), tr(`앗, 추가하지 못했어요: ${(e as Error).message}`, `Oops, couldn't add it: ${(e as Error).message}`))
     } finally {
       setThinking(false)
     }
@@ -260,7 +324,12 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
   const chat = (inPip: boolean): ReactNode => (
         <div className="pet-chat">
           <div className="pet-chat-head">
-            <b>{pet.name}</b>
+            <span className="row" style={{ gap: 2 }}>
+              <b>{pet.name}</b>
+              <button className={`ghost small${showList ? ' on' : ''}`} title={tr('지난 대화 목록', 'Past chats')} onClick={() => setView((v) => (v === 'list' ? 'chat' : 'list'))}>☰</button>
+              <button className="ghost small" title={tr('새 대화 시작', 'New chat')} onClick={startNew}>＋</button>
+              <button className={`ghost small${view === 'settings' ? ' on' : ''}`} title={tr('펫 꾸미기', 'Customize pet')} onClick={() => setView((v) => (v === 'settings' ? 'chat' : 'settings'))}>⚙</button>
+            </span>
             {inPip ? (
               <button className="ghost small" title={tr('앱 화면으로 돌려보내기', 'Send back to the app')} onClick={() => pipWin?.close()}>{tr('↩ 돌아가기', '↩ Back')}</button>
             ) : (
@@ -272,10 +341,66 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
               </span>
             )}
           </div>
+          {showList ? (
+            <div className="pet-sessions">
+              {sessions.length === 0 && <div className="muted">{tr('아직 대화가 없어요.', 'No chats yet.')}</div>}
+              {sessions.map((x) => (
+                <div key={x.id} className={`pet-session${x.id === sid ? ' on' : ''}`}>
+                  {editing?.id === x.id ? (
+                    <input
+                      className="pet-session-edit"
+                      autoFocus
+                      maxLength={60}
+                      value={editing.title}
+                      placeholder={tr('비우면 자동 이름', 'Empty = automatic name')}
+                      onChange={(e) => setEditing({ id: x.id, title: e.target.value })}
+                      onBlur={saveTitle}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return
+                        if (e.key === 'Enter') e.currentTarget.blur()
+                        if (e.key === 'Escape') {
+                          cancelEdit.current = true
+                          setEditing(null)
+                        }
+                      }}
+                    />
+                  ) : (
+                  <button
+                    className="ghost pet-session-open"
+                    onClick={() => {
+                      setSessionId(x.id)
+                      setView('chat')
+                    }}
+                  >
+                    <span className="pet-session-title">{x.title}</span>
+                    <small>
+                      {x.last ? new Date(x.last).toLocaleString(getLang() === 'en' ? 'en-US' : 'ko-KR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''} · {tr(`${x.msgs.length}개`, `${x.msgs.length} msgs`)}
+                    </small>
+                  </button>
+                  )}
+                  <button
+                    className="ghost small"
+                    title={tr('이름 바꾸기', 'Rename')}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (editing?.id === x.id) return void saveTitle()
+                      cancelEdit.current = false // Esc 뒤에 blur가 안 왔어도 새 편집은 저장되게
+                      setEditing({ id: x.id, title: x.renamed ? x.title : '' })
+                    }}
+                  >
+                    ✏️
+                  </button>
+                  <button className="ghost small" title={tr('이 대화 지우기', 'Delete this chat')} onClick={() => removeSession(x.id, x.title)}>🗑</button>
+                </div>
+              ))}
+            </div>
+          ) : view === 'settings' ? (
+            <PetSettings uid={uid} pet={pet} onDone={() => setView('chat')} />
+          ) : (
           <>
               <div className="pet-msgs" ref={listRef}>
-                {messages.length === 0 && <div className="bubble from-pet">{tr(`안녕하세요! 저는 ${pet.name}예요. 논문을 추가하고 읽을수록 자라요 🥚`, `Hi! I'm ${pet.name}. I grow as you add and read papers 🥚`)}</div>}
-                {messages.slice(-60).map((m) => (
+                {current.length === 0 && <div className="bubble from-pet">{tr(`안녕하세요! 저는 ${pet.name}예요. 논문을 추가하고 읽을수록 자라요 🥚`, `Hi! I'm ${pet.name}. I grow as you add and read papers 🥚`)}</div>}
+                {current.slice(-80).map((m) => (
                   <div key={m.messageId} className={`bubble from-${m.role}`}>
                     <div className="bubble-text">{linkify(m.text)}</div>
                     {m.action === 'add_paper' && m.candidates && (
@@ -322,6 +447,7 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
                 <button disabled={thinking}>{tr('보내기', 'Send')}</button>
               </form>
             </>
+          )}
         </div>
   )
 
@@ -334,7 +460,7 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
         <PetSprite pet={pet} />
         <div className="pet-stats">
           <div>
-            <b>{pet.name}</b> Lv.{pet.level}
+            <b>{pet.name}</b>
           </div>
         </div>
       </div>
@@ -387,6 +513,77 @@ export default function PetWidget({ uid, pet, messages, papers, annotations, lin
       )}
       {body(true)}
     </div>
+  )
+}
+
+const COLORS = ['#ffd166', '#ffadad', '#a0c4ff', '#9bf6ff', '#caffbf', '#bdb2ff', '#e0e0e0']
+const TONES: { id: PetTone; ko: string; en: string }[] = [
+  { id: 'friendly', ko: '다정하게', en: 'Friendly' },
+  { id: 'calm', ko: '차분하게', en: 'Calm' },
+  { id: 'playful', ko: '장난스럽게', en: 'Playful' },
+]
+
+/** 펫 꾸미기: 이름 · 색 · 말투 · 성격 메모 (말투와 메모는 Gemini 대화에 쓰여요) */
+function PetSettings({ uid, pet, onDone }: { uid: string; pet: PetState; onDone: () => void }) {
+  const [name, setName] = useState(pet.name)
+  const [color, setColor] = useState(pet.color ?? COLORS[0])
+  const [tone, setTone] = useState<PetTone>(pet.tone ?? 'friendly')
+  const [note, setNote] = useState(pet.personaNote ?? '')
+  const [saving, setSaving] = useState(false)
+  async function save(e: React.FormEvent) {
+    e.preventDefault()
+    setSaving(true)
+    try {
+      await updatePet(uid, { name: name.trim().slice(0, 20) || pet.name, color, tone, personaNote: note.trim().slice(0, 300) })
+      onDone()
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <form className="pet-settings" onSubmit={save}>
+      <div className="pet-settings-preview">
+        <PetSprite pet={{ ...pet, color, stage: pet.stage === 'egg' ? 'baby' : pet.stage }} size={56} />
+      </div>
+      <label>
+        {tr('이름', 'Name')}
+        <input value={name} maxLength={20} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <div>
+        {tr('색', 'Color')}
+        <div className="row pet-swatches">
+          {COLORS.map((c) => (
+            <button type="button" key={c} className={`swatch${c === color ? ' on' : ''}`} style={{ background: c }} onClick={() => setColor(c)} aria-label={c} />
+          ))}
+          <input type="color" value={color} onChange={(e) => setColor(e.target.value)} title={tr('직접 고르기', 'Pick any color')} />
+        </div>
+      </div>
+      <div>
+        {tr('말투', 'Tone')}
+        <div className="row" style={{ gap: 4 }}>
+          {TONES.map((t) => (
+            <button type="button" key={t.id} className={`small${t.id === tone ? ' primary' : ' ghost'}`} onClick={() => setTone(t.id)}>
+              {tr(t.ko, t.en)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <label>
+        {tr('이런 펫이면 좋겠어요 (선택)', 'What should your pet be like? (optional)')}
+        <textarea
+          rows={3}
+          maxLength={300}
+          value={note}
+          placeholder={tr('예: HCI 연구하는 선배처럼 질문을 던져 줘', 'e.g. Ask me questions like a senior HCI researcher')}
+          onChange={(e) => setNote(e.target.value)}
+        />
+      </label>
+      <small className="muted">{tr('말투와 메모는 AI(Gemini) 답장에만 적용돼요.', 'Tone and note only affect AI (Gemini) replies.')}</small>
+      <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
+        <button type="button" className="ghost small" onClick={onDone}>{tr('취소', 'Cancel')}</button>
+        <button className="small primary" disabled={saving}>{tr('저장', 'Save')}</button>
+      </div>
+    </form>
   )
 }
 

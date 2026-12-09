@@ -130,12 +130,25 @@ export type PetStage = 'egg' | 'baby' | 'grown'
 /** users/{uid}/pet/state */
 export interface PetState {
   name: string
-  level: number
   xp: number
   stage: PetStage
   mood: string
   position: { x: number; y: number }
   lastSeenAt: Timestamp
+  /** 개인화: 몸 색 (#rrggbb). 없으면 기본 노랑 */
+  color?: string
+  /** 개인화: 말투 */
+  tone?: PetTone
+  /** 개인화: 펫에게 바라는 성격·역할 (자유 입력, Gemini에 전달) */
+  personaNote?: string
+}
+
+export type PetTone = 'friendly' | 'calm' | 'playful'
+
+/** users/{uid}/petSessions/{sessionId} — 대화 이름 (사용자가 바꾼 경우만 있어요) */
+export interface PetSession {
+  sessionId: string
+  title: string
 }
 
 export type PetAction = 'add_paper' | 'find_pdf' | null
@@ -143,6 +156,8 @@ export type PetAction = 'add_paper' | 'find_pdf' | null
 /** users/{uid}/petMessages/{messageId} */
 export interface PetMessage {
   messageId: string
+  /** 대화 세션. 예전 메시지엔 없어요 → '이전 대화'(LEGACY_SESSION)로 묶어요 */
+  sessionId?: string
   role: 'user' | 'pet'
   text: string
   action: PetAction

@@ -59,7 +59,6 @@ export async function ensureUser(user: User) {
   if (!psnap.exists()) {
     await setDoc(pref, {
       name: '페이퍼',
-      level: 1,
       xp: 0,
       stage: 'egg',
       mood: 'sleepy',
@@ -73,18 +72,14 @@ export async function ensureUser(user: User) {
 
 // ── XP / 활동 ─────────────────────────────────────────
 export const XP_FOR: Record<ActivityType, number> = { add: 10, read: 15, annotate: 3 }
-export const XP_PER_LEVEL = 100
-
-export function levelFor(xp: number) {
-  return Math.floor(xp / XP_PER_LEVEL) + 1
-}
-export function stageFor(level: number): PetStage {
-  if (level < 2) return 'egg'
-  if (level < 5) return 'baby'
+/** xp로 자라는 단계를 정해요 (레벨은 없어요): 100 미만 알, 400 미만 아기, 그 이상 어른 */
+export function stageFor(xp: number): PetStage {
+  if (xp < 100) return 'egg'
+  if (xp < 400) return 'baby'
   return 'grown'
 }
 
-/** 활동을 기록하고, 같은 트랜잭션에서 펫 xp/level/stage/mood를 갱신해요. */
+/** 활동을 기록하고, 같은 트랜잭션에서 펫 xp/stage/mood를 갱신해요. */
 export async function logActivity(uid: string, type: ActivityType, paperId: string) {
   const xp = XP_FOR[type]
   const aref = doc(col(uid, 'activities'))
@@ -92,14 +87,12 @@ export async function logActivity(uid: string, type: ActivityType, paperId: stri
     const psnap = await tx.get(petDoc(uid))
     const pet = psnap.data() as PetState | undefined
     const newXp = (pet?.xp ?? 0) + xp
-    const level = levelFor(newXp)
     tx.set(aref, { activityId: aref.id, type, xp, paperId, createdAt: serverTimestamp() })
     tx.set(
       petDoc(uid),
       {
         xp: newXp,
-        level,
-        stage: stageFor(level),
+        stage: stageFor(newXp),
         mood: type === 'read' ? 'proud' : type === 'annotate' ? 'curious' : 'happy',
         lastSeenAt: serverTimestamp(),
       },
@@ -108,7 +101,7 @@ export async function logActivity(uid: string, type: ActivityType, paperId: stri
   })
 }
 
-export async function updatePet(uid: string, patch: Partial<Pick<PetState, 'name' | 'position' | 'mood'>>) {
+export async function updatePet(uid: string, patch: Partial<Pick<PetState, 'name' | 'position' | 'mood' | 'color' | 'tone' | 'personaNote'>>) {
   await updateDoc(petDoc(uid), patch)
 }
 
