@@ -8,8 +8,10 @@ import {
   getAI,
   getGenerativeModel,
   Schema,
+  ThinkingLevel,
+  type Part,
 } from "firebase/ai";
-import { getBlob, ref as storageRef } from "firebase/storage";
+import { getBlob, getMetadata, ref as storageRef } from "firebase/storage";
 import { app, storage } from "../firebase";
 import { AXES, AXIS_META, type Axis, type Paper, type PetTone } from "../types";
 import { getLang, tr } from "./i18n";
@@ -50,6 +52,53 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+// ───────────────────────── PDF를 Gemini에 넘기기 ─────────────────────────
+// 기본은 Storage 경로(gs://)만 넘겨요: 브라우저가 PDF를 내려받지 않고, 요청 크기 한도(약 20MB)에도 안 걸려요.
+// Gemini가 PDF를 받는 한도는 50MB예요. Storage 보안 규칙이 그대로 적용돼서 내 파일만 읽혀요.
+// gs:// 경로가 실패하면(설정 문제 등) 작은 PDF는 예전처럼 base64로 직접 보내요.
+const PDF_MAX_BYTES = 50 * 1024 * 1024;
+const INLINE_MAX_BYTES = 14 * 1024 * 1024; // base64로 33% 커져도 20MB 안쪽
+
+const isQuotaError = (e: unknown) =>
+  /429|quota|RESOURCE_EXHAUSTED/i.test((e as Error)?.message ?? "");
+
+// 같은 논문을 연달아 물어볼 때 Storage에서 다시 받지 않게 (최근 3개만, 대체 경로용)
+const inlineCache = new Map<string, string>();
+
+async function inlinePdfPart(paper: Paper, path: string): Promise<Part> {
+  let data = inlineCache.get(paper.paperId);
+  if (!data) {
+    data = await blobToBase64(await getBlob(storageRef(storage, path)));
+    inlineCache.set(paper.paperId, data);
+    if (inlineCache.size > 3) inlineCache.delete(inlineCache.keys().next().value!);
+  }
+  return { type: "inlineData", inlineData: { mimeType: "application/pdf", data } };
+}
+
+/** 논문 PDF를 붙여서 Gemini를 불러요. gs:// 경로로 먼저, 안 되면 작은 PDF만 base64로. */
+async function withPdf<T>(paper: Paper, run: (pdf: Part) => Promise<T>): Promise<T> {
+  if (!paper.pdfPath) throw new Error(tr("PDF가 없어요.", "No PDF."));
+  const ref = storageRef(storage, paper.pdfPath);
+  const { size } = await getMetadata(ref);
+  if (size > PDF_MAX_BYTES)
+    throw new Error(
+      tr(
+        "PDF가 50MB보다 커서 AI가 읽을 수 없어요.",
+        "The PDF is over 50 MB, too large for the AI to read.",
+      ),
+    );
+  try {
+    return await run({
+      type: "fileData",
+      fileData: { mimeType: "application/pdf", fileUri: ref.toString() },
+    });
+  } catch (e) {
+    if (isQuotaError(e) || size > INLINE_MAX_BYTES) throw e;
+    if (import.meta.env.DEV) console.warn("[ai] gs:// PDF failed, sending inline:", e);
+    return run(await inlinePdfPart(paper, paper.pdfPath));
+  }
+}
+
 const PROMPT_KO = `첨부한 논문 PDF를 읽고, 문헌 정리용 6축 카드 초안을 한국어로 써 주세요.
 각 칸은 1~3문장으로, 논문에 실제로 쓰인 내용만 근거로 하세요. 논문에서 찾을 수 없으면 "논문에서 찾지 못함"이라고 쓰세요.
 - novelty: 이 논문이 새롭게 제시한 것
@@ -72,17 +121,15 @@ export async function draftAxesFromPdf(
   paper: Paper,
 ): Promise<Partial<Record<Axis, string>>> {
   if (!paper.pdfPath) throw new Error(tr("PDF가 없어요.", "No PDF."));
-  const blob = await getBlob(storageRef(storage, paper.pdfPath));
-  if (blob.size > 18 * 1024 * 1024)
-    throw new Error(tr("PDF가 18MB보다 커서 AI가 읽을 수 없어요.", "The PDF is over 18 MB, too large for the AI to read."));
-  const data = await blobToBase64(blob);
   let text: string;
   try {
-    const res = await getModel().generateContent([
-      { type: "inlineData", inlineData: { mimeType: "application/pdf", data } },
-      getLang() === "en" ? PROMPT_EN : PROMPT_KO, // 지금 언어로 초안을 써요
-    ]);
-    text = res.response.text();
+    text = await withPdf(paper, async (pdf) => {
+      const res = await getModel().generateContent([
+        pdf,
+        getLang() === "en" ? PROMPT_EN : PROMPT_KO, // 지금 언어로 초안을 써요
+      ]);
+      return res.response.text();
+    });
   } catch (e) {
     const m = (e as Error).message ?? "";
     if (
@@ -98,9 +145,17 @@ export async function draftAxesFromPdf(
       );
     if (/429|quota|RESOURCE_EXHAUSTED/i.test(m))
       throw new Error(
-        tr("Gemini 사용량 한도에 걸렸어요. 잠시 후 다시 시도해 주세요.", "Hit the Gemini usage limit. Try again in a moment."),
+        tr(
+          "Gemini 사용량 한도에 걸렸어요. 잠시 후 다시 시도해 주세요.",
+          "Hit the Gemini usage limit. Try again in a moment.",
+        ),
       );
-    throw new Error(tr(`AI 초안을 만들지 못했어요: ${m}`, `Couldn't create the AI draft: ${m}`));
+    throw new Error(
+      tr(
+        `AI 초안을 만들지 못했어요: ${m}`,
+        `Couldn't create the AI draft: ${m}`,
+      ),
+    );
   }
   const parsed = JSON.parse(text) as Record<string, unknown>;
   const out: Partial<Record<Axis, string>> = {};
@@ -110,11 +165,6 @@ export async function draftAxesFromPdf(
   return out;
 }
 
-// ───────────────────────── 펫 대화 (Gemini) ─────────────────────────
-// 펫 대화는 petAgent.ts의 도구 호출 루프가 맡아요. 비용이 새지 않게:
-//  - 한 번 말 걸 때 모델 호출은 최대 MAX_STEPS+1번, 답은 최대 600토큰
-//  - 최근 대화 6개만 보내고, 서재는 필요할 때 도구로 꺼내 봐요
-//  - 하루 PET_DAILY_LIMIT번(모델 호출 기준, 브라우저 localStorage)까지만. 넘으면 규칙 기반 안내로 돌아가요.
 export const PET_DAILY_LIMIT = 80;
 const USAGE_KEY = "petAiUsage";
 
@@ -141,19 +191,82 @@ export class PetAiLimitError extends Error {}
 
 export const TONE_PROMPT: Record<PetTone, { ko: string; en: string }> = {
   friendly: { ko: "다정하고 밝은 해요체", en: "warm and cheerful" },
-  calm: { ko: "차분하고 담백한 해요체, 이모지는 거의 쓰지 않기", en: "calm and concise, almost no emoji" },
+  calm: {
+    ko: "차분하고 담백한 해요체, 이모지는 거의 쓰지 않기",
+    en: "calm and concise, almost no emoji",
+  },
   playful: { ko: "장난스럽고 귀여운 반말", en: "playful and cute, casual" },
 };
 
 /** 펫 에이전트가 쓰는 Gemini 모델 설정 (같은 백엔드·모델) */
 export function petAiBackend() {
-  return { ai: getAI(app, { backend: new AgentPlatformBackend(LOCATION) }), model: MODEL };
+  return {
+    ai: getAI(app, { backend: new AgentPlatformBackend(LOCATION) }),
+    model: MODEL,
+  };
 }
 
 /** Gemini 에러를 사람이 읽을 말로 바꿔요 */
 export function petAiError(e: unknown): Error {
   const m = (e as Error)?.message ?? "";
   if (/429|quota|RESOURCE_EXHAUSTED/i.test(m))
-    return new Error(tr("Gemini 사용량 한도에 걸렸어요. 잠시 후 다시 말 걸어 주세요.", "Hit the Gemini usage limit. Try again in a moment."));
-  return new Error(tr(`Gemini가 답하지 못했어요: ${m}`, `Gemini couldn't reply: ${m}`));
+    return new Error(
+      tr(
+        "Gemini 사용량 한도에 걸렸어요. 잠시 후 다시 말 걸어 주세요.",
+        "Hit the Gemini usage limit. Try again in a moment.",
+      ),
+    );
+  return new Error(
+    tr(`Gemini가 답하지 못했어요: ${m}`, `Gemini couldn't reply: ${m}`),
+  );
+}
+
+// ───────────────────────── PDF 질문 (에이전트 도구용) ─────────────────────────
+// PDF를 통째로 보내서 비싸요: 하루 PDF_QA_DAILY_LIMIT번까지만.
+export const PDF_QA_DAILY_LIMIT = 20;
+const PDF_KEY = "petPdfUsage";
+function pdfUsedToday(): number {
+  try {
+    const u = JSON.parse(localStorage.getItem(PDF_KEY) ?? "") as {
+      day: string;
+      n: number;
+    };
+    if (u.day === today()) return u.n;
+  } catch {
+    /* 처음 */
+  }
+  return 0;
+}
+
+export async function askPdf(paper: Paper, question: string): Promise<string> {
+  if (!paper.pdfPath) throw new Error("This paper has no PDF uploaded.");
+  if (pdfUsedToday() >= PDF_QA_DAILY_LIMIT)
+    throw new Error(
+      "Daily limit for PDF questions reached. Answer from the card and memos instead.",
+    );
+
+  const { ai, model } = petAiBackend();
+  const qa = getGenerativeModel(ai, {
+    model,
+    generationConfig: {
+      // 생각(thinking) 토큰도 이 한도에 들어가서 넉넉히 줘요
+      maxOutputTokens: 1500,
+      temperature: 0.2,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    },
+  });
+  const res = await withPdf(paper, (pdf) =>
+    qa.generateContent([
+      pdf,
+      `Answer the question using only the attached paper. Mention the section or page when you can.
+If the paper does not say, answer "Not stated in the paper."
+Question: ${question.slice(0, 500)}`,
+    ]),
+  );
+  localStorage.setItem(
+    PDF_KEY,
+    JSON.stringify({ day: today(), n: pdfUsedToday() + 1 }),
+  );
+  addPetAiUsage(res.response.usageMetadata?.totalTokenCount ?? 0);
+  return res.response.text().trim();
 }

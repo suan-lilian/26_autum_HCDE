@@ -43,6 +43,8 @@ type Nudge = {
   key: string;
   text: string;
   action?: { label: string; run: () => void };
+  /** 말풍선 본문을 누르면 실행 (없으면 누를 수 없어요) */
+  onOpen?: () => void;
 };
 
 /** Document Picture-in-Picture (Chromium): 항상 위에 떠 있는 작은 창 */
@@ -347,10 +349,13 @@ export default function PetWidget({
       setNudge({
         key: "focus:" + openPaperId,
         text,
+        onOpen: () => startPaperChat(p, text),
         action: {
           label: tr("핵심 요약", "Summarize"),
           run: () =>
-            ask(
+            startPaperChat(
+              p,
+              text,
               tr(
                 "이 논문 핵심만 짧게 요약해줘",
                 "Briefly summarize the key points of this paper",
@@ -379,18 +384,36 @@ export default function PetWidget({
   if (!pet) return null;
   const pos = drag ?? pet.position ?? { x: 0, y: 0 };
 
-  async function ask(t: string) {
+  /** 이 논문 이야기로 새 대화를 열어요: 펫의 첫마디를 남기고, 질문이 있으면 바로 물어봐요 */
+  async function startPaperChat(p: Paper, greeting: string, question?: string) {
+    const id = newSessionId();
+    setSessionId(id);
+    setNudge(null);
+    setOpen(true);
+    setView("chat");
+    await Promise.all([
+      petSay(uid, id, greeting),
+      renameSession(uid, id, `📄 ${p.title}`),
+    ]);
+    if (question)
+      await ask(question, { sessionId: id, history: [{ role: "pet", text: greeting }] });
+  }
+
+  async function ask(
+    t: string,
+    target?: { sessionId: string; history: Pick<PetMessage, "role" | "text">[] },
+  ) {
     setNudge(null);
     setOpen(true);
     setView("chat");
     setThinking(true);
     try {
       await handleUserMessage(uid, t, {
-        sessionId: ensureSid(),
+        sessionId: target?.sessionId ?? ensureSid(),
         papers,
         annotations,
         pet,
-        history: current.slice(-6),
+        history: target?.history ?? current.slice(-6),
         focus,
         onStep: setStep,
       });
@@ -798,7 +821,20 @@ export default function PetWidget({
       {open && chat(false)}
       {!open && nudge && (
         <div className="pet-nudge">
-          <span>{nudge.text}</span>
+          {nudge.onOpen ? (
+            <span
+              className="pet-nudge-open"
+              role="button"
+              tabIndex={0}
+              title={tr("이 논문 이야기 시작하기", "Start a chat about this paper")}
+              onClick={nudge.onOpen}
+              onKeyDown={(e) => e.key === "Enter" && nudge.onOpen!()}
+            >
+              {nudge.text}
+            </span>
+          ) : (
+            <span>{nudge.text}</span>
+          )}
           <span className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
             {nudge.action && (
               <button
