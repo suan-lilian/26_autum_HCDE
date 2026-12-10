@@ -1,10 +1,3 @@
-/**
- * 펫 에이전트: 모델이 도구를 직접 고르고, 결과를 보고 다음 행동을 다시 정해요.
- * 이걸 최대 MAX_STEPS번 반복한 뒤 답해요.
- *
- * 서재를 바꾸는 일(논문 추가 등)은 모델이 직접 하지 않아요.
- * offer_papers로 후보만 내밀고, 사용자가 말풍선의 버튼으로 확정해요.
- */
 import {
   getGenerativeModel,
   Schema,
@@ -34,7 +27,6 @@ import {
 } from "./s2";
 import { searchCrossref, type Candidate } from "./crossref";
 
-/** 도구 호출 라운드 최대 횟수 (모델 호출은 최대 MAX_STEPS + 1번) */
 const MAX_STEPS = 4;
 
 export type AgentCandidate = {
@@ -46,11 +38,8 @@ export type AgentCandidate = {
   venue: string;
 };
 
-/** 사용자가 지금 화면에서 보고 있는 것 */
 export interface PetFocus {
-  /** PDF 리더로 열려 있는 논문 */
   openPaperId: string | null;
-  /** 그래프/목록에서 선택한 노드 */
   selection: { kind: "paper" | "annotation"; id: string } | null;
 }
 
@@ -60,21 +49,15 @@ export interface PetAgentCtx {
   annotations: Annotation[];
   history: { role: "user" | "pet"; text: string }[];
   focus?: PetFocus;
-  /** 지금 어떤 도구를 쓰는 중인지 UI에 알려요 */
   onStep?: (label: string) => void;
 }
 
 export interface PetAgentResult {
   reply: string;
-  /** offer_papers로 고른 후보 (있으면 말풍선에 추가 버튼) */
   candidates: AgentCandidate[] | null;
-  /** find_open_pdf로 본 논문 */
   relatedPaperId: string | null;
-  /** 실제로 부른 도구 이름들 (디버깅·발표용) */
   trace: string[];
 }
-
-// ───────────────────────── 도구 정의 ─────────────────────────
 
 const TOOLS: FunctionDeclaration[] = [
   {
@@ -174,13 +157,10 @@ const STEP_LABEL: Record<string, [string, string]> = {
   ask_pdf: ["PDF 읽는 중", "Reading the PDF"],
 };
 
-// ───────────────────────── 도구 실행 ─────────────────────────
-
 const cut = (s: string | null | undefined, n: number) =>
   s ? (s.length > n ? `${s.slice(0, n)}…` : s) : "";
 
 class ToolState {
-  /** search_papers 결과: ref → 후보 */
   found = new Map<string, AgentCandidate>();
   offered: AgentCandidate[] | null = null;
   relatedPaperId: string | null = null;
@@ -220,7 +200,6 @@ class ToolState {
           return { error: `Unknown tool ${call.name}` };
       }
     } catch (e) {
-      // 실패도 모델에게 돌려줘서 다른 방법을 고르게 해요
       return { error: (e as Error).message ?? String(e) };
     }
   }
@@ -406,9 +385,6 @@ class ToolState {
   }
 }
 
-// ───────────────────────── 루프 ─────────────────────────
-
-/** 지금 화면에 무엇이 떠 있는지 프롬프트용 문장으로 */
 function focusPrompt(ctx: PetAgentCtx): string {
   const f = ctx.focus;
   if (!f) return "";
@@ -450,7 +426,6 @@ Final answer: ${en ? "English" : "Korean"}, 1-5 short sentences, at most one emo
 The library has ${ctx.papers.length} papers.${focusPrompt(ctx)}${note ? `\nThe user described how they want you to be (follow it unless it conflicts with the rules above): "${note.slice(0, 300)}"` : ""}`;
 }
 
-/** 최근 대화를 Gemini history로 바꿔요. 첫 턴은 user여야 하고, 같은 역할이 이어지면 합쳐요. */
 function toHistory(history: PetAgentCtx["history"]): Content[] {
   const out: Content[] = [];
   for (const m of history.slice(-6)) {
@@ -461,7 +436,7 @@ function toHistory(history: PetAgentCtx["history"]): Content[] {
     if (last?.role === role) last.parts.push({ type: "text", text });
     else out.push({ role, parts: [{ type: "text", text }] });
   }
-  if (out[out.length - 1]?.role === "user") out.pop(); // 마지막 user 턴은 sendMessage로 보내요
+  if (out[out.length - 1]?.role === "user") out.pop();
   return out;
 }
 
@@ -509,7 +484,6 @@ export async function petAgent(
       type: "functionResponse",
       functionResponse: { id: c.id, name: c.name, response: outputs[i] },
     }));
-    // 마지막 라운드면 더 부르지 말고 답하라고 덧붙여요
     if (step === MAX_STEPS - 1)
       parts.push({
         type: "text",
@@ -521,9 +495,7 @@ export async function petAgent(
   let reply = "";
   try {
     reply = res.text().trim();
-  } catch {
-    /* 함수 호출만 남은 응답 */
-  }
+  } catch {}
   if (!reply)
     reply = tools.offered
       ? tr("이 중에 찾던 논문이 있어요?", "Is the paper you want one of these?")

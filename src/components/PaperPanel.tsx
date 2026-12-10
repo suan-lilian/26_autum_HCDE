@@ -44,7 +44,6 @@ export default function PaperPanel({ uid, paper, papers, citations, annotations,
 
   const byId = new Map(papers.map((p) => [p.paperId, p]))
   const byDoi = new Map(papers.filter((p) => p.doi).map((p) => [normDoi(p.doi)!, p.paperId]))
-  /** 참고문헌이 서재의 어느 논문인지 (S2 id 또는 DOI로) */
   const libIdOf = (r: Reference) => (r.paperId && byId.has(r.paperId) ? r.paperId : (r.doi && byDoi.get(normDoi(r.doi)!)) || null)
   const userCites = citations.filter((c) => c.source === 'user' && (c.fromPaperId === paper.paperId || c.toPaperId === paper.paperId))
   const myAnns = annotations.filter((a) => a.paperId === paper.paperId)

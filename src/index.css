@@ -224,7 +224,6 @@ blockquote .ghost { margin-left: 6px; }
 .cands small { color: var(--muted); }
 .act { font-size: 12px; }
 
-/* 논문 목록 보기 */
 .paper-list { position: absolute; inset: 0; overflow: auto; padding: 14px 20px 120px; background: #fbfaf7; }
 .paper-list-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .paper-list-bar input { max-width: 320px; }

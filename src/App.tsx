@@ -21,7 +21,7 @@ import type {
 import { setLang, tr, useLang } from "./lib/i18n";
 
 export default function App() {
-  useLang(); // 언어가 바뀌면 화면 전체를 다시 그려요
+  useLang();
   const user = useAuthUser();
   if (!firebaseConfigured) return <Setup />;
   if (user === undefined) return <div className="splash">PlzReadPaper</div>;
@@ -170,7 +170,6 @@ function Workspace({ user }: { user: User }) {
     return () => clearTimeout(t);
   }, [toast]);
 
-  /** 노드 더블클릭 → PDF 보기 */
   function openNode(s: NonNullable<Selection>) {
     setSelection(s);
     const paperId =
@@ -407,7 +406,6 @@ function Workspace({ user }: { user: User }) {
   );
 }
 
-/** 그래프 범례: ⓘ에 마우스를 올리거나 포커스하면 보여요 */
 function Legend() {
   return (
     <span className="info-wrap">
@@ -443,7 +441,6 @@ function Legend() {
   );
 }
 
-/** KOR / ENG 전환 */
 function LangToggle() {
   const lang = useLang();
   return (

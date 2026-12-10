@@ -13,7 +13,6 @@ export function useAuthUser() {
   return user
 }
 
-/** users/{uid}/{name} 실시간 구독 */
 export function useCollection<T>(uid: string | undefined, name: string, orderField?: string) {
   const [items, setItems] = useState<T[]>([])
   useEffect(() => {
@@ -37,7 +36,6 @@ export function usePet(uid: string | undefined) {
   return pet
 }
 
-/** Storage의 PDF를 Blob으로 내려받아 react-pdf에 넘길 수 있게 해요. */
 export function usePdfBlob(pdfPath: string | null) {
   const [state, setState] = useState<{ path: string | null; blob: Blob | null; error: string | null }>({
     path: null,

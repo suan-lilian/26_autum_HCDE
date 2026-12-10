@@ -17,7 +17,6 @@ interface Props {
   showAnnotations: boolean
   selection: Selection
   onSelect: (s: Selection) => void
-  /** 더블클릭: 논문/메모의 PDF 열기 */
   onOpen: (s: NonNullable<Selection>) => void
 }
 
@@ -43,23 +42,19 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
   const fitted = useRef(false)
   const lastClick = useRef<{ id: string; t: number } | null>(null)
   const draggingId = useRef<string | null>(null)
-  // 화면 이동·확대가 바뀔 때마다 프레임 오버레이(제목줄·손잡이)를 다시 그려요
   const [, setViewTick] = useState(0)
   const rafRef = useRef(0)
   const bumpView = useCallback(() => {
     cancelAnimationFrame(rafRef.current)
     rafRef.current = requestAnimationFrame(() => setViewTick((t) => t + 1))
   }, [])
-  // 드래그 중인 프레임은 저장 전까지 여기 값으로 그려요
   const [frameDraft, setFrameDraft] = useState<(Box & { id: string }) | null>(null)
   const [editingFrame, setEditingFrame] = useState<string | null>(null)
   const [drawing, setDrawing] = useState(false)
   const [drawBox, setDrawBox] = useState<Box | null>(null)
-  // 마우스가 올라간 프레임에만 모서리 손잡이를 보여줘요
   const [hoverFrame, setHoverFrame] = useState<string | null>(null)
   const [colorMenu, setColorMenu] = useState<string | null>(null)
 
-  // 팔레트 밖을 누르면 닫혀요
   useEffect(() => {
     if (!colorMenu) return
     const close = (e: PointerEvent) => {
@@ -75,13 +70,12 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
     if (!fg || !wrap || e.buttons) return
     const r = wrap.getBoundingClientRect()
     const p = fg.screen2GraphCoords(e.clientX - r.left, e.clientY - r.top)
-    const pad = 14 / fg.zoom() // 테두리 살짝 바깥(손잡이 자리)까지 포함
+    const pad = 14 / fg.zoom()
     const hit = [...frames].reverse().find((f) => p.x >= f.x - pad && p.x <= f.x + f.w + pad && p.y >= f.y - 30 / fg.zoom() && p.y <= f.y + f.h + pad)
     const id = hit?.frameId ?? null
     if (id !== hoverFrame) setHoverFrame(id)
   }
 
-  // F: 프레임 그리기 모드 켜기/끄기, Esc: 취소 (입력 중일 땐 무시)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement
@@ -102,7 +96,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
     return () => ro.disconnect()
   }, [])
 
-  // 노드 객체를 재사용해서 Firestore가 갱신돼도 레이아웃이 튀지 않게 해요.
   const data = useMemo(() => {
     const g = buildGraph(papers, citations, annotations, links, { showAnnotations })
     const next = new Map<string, FGNode>()
@@ -111,7 +104,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
       const node: FGNode = prev ? Object.assign(prev, n) : { ...n }
       const saved = storedPos(n)
       if (!prev && saved) {
-        // 저장된 자리에 고정해서 시작 → 새로고침해도 배치가 그대로예요
         node.x = node.fx = saved.x
         node.y = node.fy = saved.y
       } else if (!prev && n.kind === 'annotation') {
@@ -128,8 +120,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
     return { nodes, links: g.links.map((l) => ({ ...l })) as FGLink[] }
   }, [papers, citations, annotations, links, showAnnotations])
 
-  // 다른 논문으로 이어진 메모는 "자기 논문 ↔ 대상" 사이 가운데에 둬요.
-  // 메모 id → [자기 논문 id, 대상 논문 id들] (대상이 메모면 그 메모의 논문)
   const midAnchors = useMemo(() => {
     const m = new Map<string, { own: string; targets: string[] }>()
     if (!showAnnotations) return m
@@ -146,7 +136,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
     }
     return m
   }, [annotations, links, data, showAnnotations])
-  // 가운데에서 살짝 비켜 둔 정도 (메모를 끌어서 조절, 최대 MID_SLACK까지)
   const midOffset = useRef(new Map<string, { x: number; y: number }>())
   const MID_SLACK = 28
   const midpointOf = (id: string) => {
@@ -171,14 +160,12 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
     const d = Math.hypot(dx, dy)
     return d > MID_SLACK ? { x: (dx / d) * MID_SLACK, y: (dy / d) * MID_SLACK } : { x: dx, y: dy }
   }
-  /** 가운데 메모들을 지금 논문 위치에 맞춰 옮겨요 (매 프레임) */
   function placeMidNodes() {
     for (const id of midAnchors.keys()) {
       const n = nodeCache.current.get(id)
       const mid = midpointOf(id)
       if (!n || !mid) continue
       if (draggingId.current === id) {
-        // 끄는 동안엔 손을 따라가되, 놓을 때 가운데 근처로 돌아와요
         if (n.x != null && n.y != null) midOffset.current.set(id, clampOff(n.x - mid.x, n.y - mid.y))
         continue
       }
@@ -190,27 +177,22 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
     }
   }
 
-  // 논문 수가 바뀌면 다음 레이아웃이 끝났을 때 다시 화면에 맞춰요
   const paperCount = papers.length
   useEffect(() => {
     fitted.current = false
   }, [paperCount])
 
-  // 인용선은 길게, 메모 → 소속 논문은 짧게
   useEffect(() => {
     const fg = fgRef.current
     if (!fg) return
     const link = fg.d3Force('link') as unknown as { distance: (fn: (l: FGLink) => number) => void } | undefined
     const endId = (x: string | FGNode) => (typeof x === 'string' ? x : x.id)
     link?.distance((l) => {
-      // 가운데 메모에 걸린 선은 논문 사이 거리의 절반쯤으로
       if ((l.kind === 'belongs-linked' || l.kind === 'link') && midAnchors.has(endId(l.source))) return 60
       return l.kind === 'belongs' || l.kind === 'belongs-linked' ? 18 : l.kind === 'link' ? 70 : 90
     })
     const charge = fg.d3Force('charge') as unknown as { strength: (n: (node: FGNode) => number) => void } | undefined
     charge?.strength((n) => (n.kind === 'paper' ? -220 : -40))
-    // 기본 center force는 무게중심을 원점으로 끌어서, 노드 하나를 옮기면
-    // 고정 안 된 노드들이 반대로 밀려나요. 화면 맞춤은 zoomToFit이 하니 끕니다.
     fg.d3Force('center', null)
     fg.d3ReheatSimulation()
   }, [data, midAnchors])
@@ -230,7 +212,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
     return s
   }, [data, hoverId, selectedId])
 
-  /** 그리기 모드: 빈 곳을 끌어서 시작점부터 크기를 정해 프레임을 만들어요 (피그마의 F) */
   function startDraw(e: React.PointerEvent) {
     const fg = fgRef.current
     const wrap = wrapRef.current
@@ -251,7 +232,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
       setDrawBox(null)
       setDrawing(false)
       const k = fg.zoom()
-      // 거의 안 끌었으면(클릭만) 기본 크기로 만들어요
       if (box.w * k < 12 || box.h * k < 12) box = { x: a.x, y: a.y, w: 360 / k, h: 240 / k }
       addFrame(uid, { title: tr(`프레임 ${frames.length + 1}`, `Frame ${frames.length + 1}`), color: FRAME_COLORS[frames.length % FRAME_COLORS.length], ...box })
     }
@@ -259,7 +239,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
     window.addEventListener('pointerup', up)
   }
 
-  /** 프레임 제목줄을 끌면 이동(안의 노드도 같이), 네 모서리를 끌면 크기 조절 */
   function startFrameDrag(e: React.PointerEvent, f: Frame, mode: 'move' | Corner) {
     const fg = fgRef.current
     if (!fg || e.button !== 0) return
@@ -277,7 +256,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
       if (mode === 'move') {
         cur = { ...start, x: start.x + dx, y: start.y + dy }
       } else {
-        // 잡은 모서리 쪽 변만 움직이고, 반대쪽 변은 고정해요
         const minW = 80 / k
         const minH = 60 / k
         let L = start.x
@@ -337,7 +315,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
         ref={fgRef}
         graphData={data}
         onEngineStop={() => {
-          // 자리를 잡은 노드는 고정해요 → 한 노드를 끌어도 다른 노드는 그대로
           const moved: PosUpdate[] = []
           for (const n of data.nodes) {
             if (n.x != null && n.y != null) {
@@ -349,14 +326,12 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
               }
             }
           }
-          // 바뀐 자리만 저장해요 (새로고침해도 유지)
           if (moved.length) saveNodePositions(uid, moved).catch((e) => console.warn('save positions failed', e))
           bumpView()
           if (!fitted.current && data.nodes.length > 0) {
             fitted.current = true
             const fg = fgRef.current
             fg?.zoomToFit(400, 80)
-            // 노드가 한두 개일 땐 너무 확대되지 않게
             setTimeout(() => {
               if (fg && fg.zoom() > 2.5) fg.zoom(2.5, 300)
             }, 450)
@@ -367,7 +342,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
         onZoom={bumpView}
         onRenderFramePre={(ctx, scale) => {
           placeMidNodes()
-          // 프레임은 노드보다 먼저(뒤에) 그려요
           for (const f of shownFrames) {
             ctx.fillStyle = f.color + '14'
             ctx.strokeStyle = f.color + '99'
@@ -396,7 +370,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
         linkColor={linkColor}
         linkCanvasObjectMode={(l) => (l.kind === 'link' && l.direction === 'both' ? 'after' : undefined)}
         linkCanvasObject={(l, ctx) => {
-          // 양방향(↔) 연결: 라이브러리가 그린 대상 쪽 화살표에 더해 출발점 쪽 화살표를 그려요.
           const s = l.source as FGNode
           const t = l.target as FGNode
           if (typeof s !== 'object' || typeof t !== 'object' || s.x == null || s.y == null || t.x == null || t.y == null) return
@@ -408,7 +381,7 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
           const uy = dy / len
           const L = 5
           const H = L / 1.6 / 2
-          const d = 4 + (len - 8) * 0.08 // 대상 쪽 화살표(0.92)와 대칭
+          const d = 4 + (len - 8) * 0.08
           const tipX = s.x + ux * d
           const tipY = s.y + uy * d
           const backX = tipX + ux * L
@@ -440,7 +413,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
         onNodeDrag={(n) => {
           if (draggingId.current === n.id) return
           draggingId.current = n.id
-          // 끌고 있는 노드와 선으로 이어진 노드(인용·연결)와 그 메모 노드만 풀어서 따라오게 해요.
           const follow = new Set<string>()
           for (const l of data.links) {
             const a = typeof l.source === 'string' ? l.source : l.source.id
@@ -463,7 +435,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
           n.fx = n.x
           n.fy = n.y
           if (midAnchors.has(n.id)) placeMidNodes()
-          // 따라온 노드들은 레이아웃이 멈출 때(onEngineStop) 다시 고정돼요.
         }}
         onBackgroundClick={() => onSelect(null)}
         nodeCanvasObjectMode={() => 'replace'}
@@ -487,10 +458,9 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
             ctx.arc(x, y, r, 0, Math.PI * 2)
             ctx.fillStyle = READ_FILL[p.readStatus]
             ctx.fill()
-            // 선 굵기·점선 간격은 화면 픽셀 기준으로 고정 (확대해도 뭉툭해지지 않게)
             ctx.lineWidth = (n.id === selectedId ? 2.5 : 1.5) / scale
             ctx.strokeStyle = n.id === selectedId ? '#222' : '#555'
-            ctx.setLineDash(p.hasPdf ? [] : [4 / scale, 3 / scale]) // PDF 없으면 점선 노드
+            ctx.setLineDash(p.hasPdf ? [] : [4 / scale, 3 / scale])
             ctx.stroke()
             ctx.setLineDash([])
             const fontSize = Math.max(10 / scale, 2.5)
@@ -513,7 +483,6 @@ export default function GraphView({ uid, frames, papers, citations, annotations,
             ctx.strokeStyle = n.id === selectedId ? '#222' : '#ffffff'
             ctx.lineWidth = (n.id === selectedId ? 2 : 1) / scale
             ctx.beginPath()
-            // 하이라이트 메모 = 마름모, 논문 전체 메모 = 사각형
             if (a.highlightText) {
               ctx.moveTo(x, y - s - 1)
               ctx.lineTo(x + s + 1, y)

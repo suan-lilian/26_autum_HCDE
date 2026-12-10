@@ -35,7 +35,6 @@ interface Props {
   links: Link[];
   onOpenPaper: (paperId: string) => void;
   onOpenAnnotation: (annotationId: string) => void;
-  /** 사용자가 지금 보고 있는 것 (열린 PDF, 그래프에서 고른 노드) */
   focus?: PetFocus;
 }
 
@@ -43,11 +42,9 @@ type Nudge = {
   key: string;
   text: string;
   action?: { label: string; run: () => void };
-  /** 말풍선 본문을 누르면 실행 (없으면 누를 수 없어요) */
   onOpen?: () => void;
 };
 
-/** Document Picture-in-Picture (Chromium): 항상 위에 떠 있는 작은 창 */
 type DocPip = {
   requestWindow: (o: { width: number; height: number }) => Promise<Window>;
 };
@@ -120,7 +117,6 @@ export default function PetWidget({
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  // 입력이 길어지면 입력칸이 최대 5줄쯤까지 늘어나요
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
@@ -133,8 +129,6 @@ export default function PetWidget({
   const [nudge, setNudge] = useState<Nudge | null>(null);
   const lastNudge = useRef<string | null>(null);
 
-  // ── 먼저 말 걸기: 지금 서재 상황을 보고 가끔 한마디 해요
-  // ── 대화 세션: 메시지를 sessionId로 묶어요 (최근 대화가 위로)
   const customTitles = useCollection<PetSession>(uid, "petSessions");
   const sessions = useMemo(() => {
     const named = new Map(customTitles.map((x) => [x.sessionId, x.title]));
@@ -165,7 +159,6 @@ export default function PetWidget({
     localStorage.setItem("paperpet.petSession", id);
     setSessionIdState(id);
   };
-  // 저장된 세션이 없으면 가장 최근 대화로, 대화가 아예 없으면 새 대화로 시작해요
   const sid = sessionId ?? sessions[0]?.id ?? null;
   const [view, setView] = useState<"chat" | "list" | "settings">("chat");
   const showList = view === "list";
@@ -319,7 +312,6 @@ export default function PetWidget({
     };
   }, [!!pet, open, pipWin]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 논문 PDF를 열면 펫이 알아채고 한마디 해요 (같은 논문을 연달아 열면 한 번만)
   const greeted = useRef<string | null>(null);
   const openPaperId = focus?.openPaperId ?? null;
   useEffect(() => {
@@ -327,7 +319,7 @@ export default function PetWidget({
     const p = papers.find((x) => x.paperId === openPaperId);
     if (!p) return;
     greeted.current = openPaperId;
-    if (open) return; // 대화창이 열려 있으면 말풍선은 안 띄워요
+    if (open) return;
     const title = short(p.title);
     const text =
       p.readStatus === "done"
@@ -367,7 +359,6 @@ export default function PetWidget({
     return () => clearTimeout(t);
   }, [openPaperId, !!pet]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 말풍선은 12초 뒤 저절로 사라져요 (마우스 올리면 유지)
   useEffect(() => {
     if (!nudge || hover) return;
     const t = setTimeout(() => setNudge(null), 12000);
@@ -378,13 +369,11 @@ export default function PetWidget({
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [current.length, open, pipWin, sid, view]);
 
-  // 바깥 창은 앱을 떠나면 같이 닫아요
   useEffect(() => () => pipWin?.close(), [pipWin]);
 
   if (!pet) return null;
   const pos = drag ?? pet.position ?? { x: 0, y: 0 };
 
-  /** 이 논문 이야기로 새 대화를 열어요: 펫의 첫마디를 남기고, 질문이 있으면 바로 물어봐요 */
   async function startPaperChat(p: Paper, greeting: string, question?: string) {
     const id = newSessionId();
     setSessionId(id);
@@ -427,7 +416,6 @@ export default function PetWidget({
     const dp = docPip();
     if (!dp) return;
     const w = await dp.requestWindow({ width: 380, height: 560 });
-    // 앱의 스타일을 그대로 옮겨요
     for (const n of document.head.querySelectorAll(
       'style, link[rel="stylesheet"]',
     )) {
@@ -474,9 +462,8 @@ export default function PetWidget({
       let paperId = c.paperId;
       if (paperId) {
         const p = await getPaper(paperId);
-        await addPaperFromS2(uid, p, papers); // 인용 실패는 콘솔에만 남고 ↻ 버튼으로 다시 시도
+        await addPaperFromS2(uid, p, papers);
       } else if (c.doi) {
-        // Crossref 후보: S2에 있으면 S2로, 없으면 서지 정보로 직접 추가
         paperId = (
           await addPaperByDoi(
             uid,
@@ -652,7 +639,7 @@ export default function PetWidget({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   if (editing?.id === x.id) return void saveTitle();
-                  cancelEdit.current = false; // Esc 뒤에 blur가 안 왔어도 새 편집은 저장되게
+                  cancelEdit.current = false;
                   setEditing({ id: x.id, title: x.renamed ? x.title : "" });
                 }}
               >
@@ -750,7 +737,6 @@ export default function PetWidget({
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
-                // 한글 조합 중 Enter는 무시해요
                 if (
                   e.key === "Enter" &&
                   !e.shiftKey &&
@@ -878,7 +864,6 @@ const TONES: { id: PetTone; ko: string; en: string }[] = [
   { id: "playful", ko: "장난스럽게", en: "Playful" },
 ];
 
-/** 펫 꾸미기: 이름 · 색 · 말투 · 성격 메모 (말투와 메모는 Gemini 대화에 쓰여요) */
 function PetSettings({
   uid,
   pet,

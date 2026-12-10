@@ -40,7 +40,6 @@ export default function AddPaperDialog({ uid, papers, onClose, onAdded }: Props)
         setErr((e as Error).message)
         return
       }
-      // Semantic Scholar가 막히면 Crossref로 대신 찾아요
       try {
         const doi = id?.startsWith('DOI:') ? id.slice(4) : null
         if (id && !doi) throw new Error(tr('Semantic Scholar가 바빠요. arXiv/S2 링크 대신 제목이나 DOI로 찾아보세요.', 'Semantic Scholar is busy. Try a title or DOI instead of an arXiv/S2 link.'))
@@ -67,7 +66,6 @@ export default function AddPaperDialog({ uid, papers, onClose, onAdded }: Props)
         onAdded(c.paperId, r.citations)
         return
       }
-      // Crossref 결과: DOI로 Semantic Scholar 논문을 찾아 등록 → 참고문헌·인용선까지 연결돼요
       const r = await addPaperByDoi(
         uid,
         { doi: c.externalIds!.DOI!, title: c.title, authors: (c.authors ?? []).map((a) => a.name), year: c.year ?? null, venue: c.venue ?? '' },

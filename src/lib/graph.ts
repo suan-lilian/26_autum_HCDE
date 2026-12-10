@@ -12,16 +12,15 @@ export interface GraphEdge {
   target: string
   kind: EdgeKind
   label?: string
-  /** kind === 'link'일 때만 */
   direction?: LinkDirection
 }
 
 export const EDGE_STYLE: Record<EdgeKind, { color: string; dash: number[] | null; width: number }> = {
-  'citation-api': { color: '#9a9a9a', dash: null, width: 1.4 }, // 회색 실선
-  'citation-user': { color: '#9a9a9a', dash: [4, 3], width: 1.4 }, // 회색 점선
-  link: { color: '#f5c518', dash: [5, 3], width: 2 }, // 노란 점선
-  belongs: { color: '#d6d6d6', dash: null, width: 0.6 }, // 메모 → 소속 논문
-  'belongs-linked': { color: '#f5c518', dash: [5, 3], width: 2 }, // 연결이 있는 메모 → 소속 논문 (연결선과 이어 보이게)
+  'citation-api': { color: '#9a9a9a', dash: null, width: 1.4 },
+  'citation-user': { color: '#9a9a9a', dash: [4, 3], width: 1.4 },
+  link: { color: '#f5c518', dash: [5, 3], width: 2 },
+  belongs: { color: '#d6d6d6', dash: null, width: 0.6 },
+  'belongs-linked': { color: '#f5c518', dash: [5, 3], width: 2 },
 }
 
 /**
@@ -57,7 +56,6 @@ export function buildGraph(
     })
   }
   if (opts.showAnnotations) {
-    // 해석적 연결이 걸린 메모는 소속 논문까지의 선도 노란 점선으로 그려서, 논문 → 메모 → 대상이 한 줄로 이어져 보이게 해요.
     const linked = new Set<string>()
     for (const l of links) {
       linked.add(l.sourceId)
@@ -69,7 +67,6 @@ export function buildGraph(
     }
   }
   for (const l of links) {
-    // 메모 노드를 숨겼을 땐 출발점을 소속 논문으로 끌어올려 보여줘요.
     let src = l.sourceId
     if (!ids.has(src)) src = annotations.find((a) => a.annotationId === l.sourceId)?.paperId ?? ''
     let tgt = l.targetId

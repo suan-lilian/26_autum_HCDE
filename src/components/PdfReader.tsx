@@ -23,7 +23,6 @@ interface Draft {
   pageNumber: number
   text: string
   rects: HighlightRect[]
-  /** 팝오버 위치 (뷰어 스크롤 영역 기준 px) */
   anchor: { x: number; y: number }
 }
 
@@ -40,7 +39,6 @@ export default function PdfReader({ uid, paper, annotations, initialPage, onClos
   const file = useMemo(() => blob, [blob])
   const mine = annotations.filter((a) => a.paperId === paper.paperId)
 
-  // 처음 열면 '읽는 중'으로
   useEffect(() => {
     if (paper.readStatus === 'unread') setReadStatus(uid, paper, 'reading')
     // eslint-disable-next-line react-hooks/exhaustive-deps

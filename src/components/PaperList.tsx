@@ -11,7 +11,6 @@ interface Props {
   annotations: Annotation[]
   selection: Selection
   onSelect: (s: Selection) => void
-  /** 더블클릭: PDF 열기 */
   onOpen: (s: NonNullable<Selection>) => void
 }
 
@@ -30,7 +29,6 @@ export default function PaperList({ uid, papers, citations, annotations, selecti
     return m
   }, [annotations])
 
-  // 서재 안 인용선 수 (인용한 것 + 인용된 것)
   const citeCount = useMemo(() => {
     const m = new Map<string, number>()
     for (const c of citations) {

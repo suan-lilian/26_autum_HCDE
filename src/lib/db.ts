@@ -34,14 +34,12 @@ import { AXIS_META } from '../types'
 import { getPaper, getReferenceList, isManualId, S2BusyError, type S2Paper } from './s2'
 import { findDoiByTitle, getCrossrefReferences, normDoi } from './crossref'
 
-// ── 경로 ──────────────────────────────────────────────
 export const userDoc = (uid: string) => doc(db, 'users', uid)
 export const col = (uid: string, name: string) => collection(db, 'users', uid, name)
 export const petDoc = (uid: string) => doc(db, 'users', uid, 'pet', 'state')
 export const pdfStoragePath = (uid: string, paperId: string) => `users/${uid}/pdfs/${paperId}.pdf`
 export const citationId = (from: string, to: string) => `${from}_${to}`
 
-// ── 사용자 / 펫 초기화 ────────────────────────────────
 export async function ensureUser(user: User) {
   const uref = userDoc(user.uid)
   const snap = await getDoc(uref)
@@ -70,16 +68,13 @@ export async function ensureUser(user: User) {
   }
 }
 
-// ── XP / 활동 ─────────────────────────────────────────
 export const XP_FOR: Record<ActivityType, number> = { add: 10, read: 15, annotate: 3 }
-/** xp로 자라는 단계를 정해요 (레벨은 없어요): 100 미만 알, 400 미만 아기, 그 이상 어른 */
 export function stageFor(xp: number): PetStage {
   if (xp < 100) return 'egg'
   if (xp < 400) return 'baby'
   return 'grown'
 }
 
-/** 활동을 기록하고, 같은 트랜잭션에서 펫 xp/stage/mood를 갱신해요. */
 export async function logActivity(uid: string, type: ActivityType, paperId: string) {
   const xp = XP_FOR[type]
   const aref = doc(col(uid, 'activities'))
@@ -105,7 +100,6 @@ export async function updatePet(uid: string, patch: Partial<Pick<PetState, 'name
   await updateDoc(petDoc(uid), patch)
 }
 
-// ── 논문 ──────────────────────────────────────────────
 export function paperFromS2(p: S2Paper): Omit<Paper, 'addedAt'> {
   return {
     paperId: p.paperId,
@@ -122,10 +116,6 @@ export function paperFromS2(p: S2Paper): Omit<Paper, 'addedAt'> {
   }
 }
 
-/**
- * Semantic Scholar 논문을 추가해요. ID = S2 paperId라서 이미 있으면 그대로 둬요.
- * 추가 후 서재 안의 논문들과 인용선을 자동으로 계산해요.
- */
 export async function addPaperFromS2(
   uid: string,
   p: S2Paper,
@@ -136,16 +126,11 @@ export async function addPaperFromS2(
   if (existing.exists()) return { added: false, citations: null }
   await setDoc(pref, { ...paperFromS2(p), addedAt: serverTimestamp() })
   await logActivity(uid, 'add', p.paperId)
-  // 인용 갱신은 기다리지 않아요. 실패해도 논문 추가는 유지되고, 결과는 호출한 쪽이 알려줘요.
   const citations = refreshCitations(uid, p.paperId, [...library, { paperId: p.paperId, doi: p.externalIds?.DOI ?? null, title: p.title }], [])
   citations.catch((e) => console.warn('citation refresh failed', e))
   return { added: true, citations }
 }
 
-/**
- * DOI로 추가: Semantic Scholar에 있으면 S2 논문으로(참고문헌·인용선까지),
- * 없거나 계속 막히면 Crossref 정보로 직접 추가하고 참고문헌은 Crossref에서 받아요.
- */
 export async function addPaperByDoi(
   uid: string,
   c: { doi: string; title: string; authors: string[]; year: number | null; venue: string },
@@ -165,7 +150,6 @@ export async function addPaperByDoi(
   }
 }
 
-/** API에 없는 논문(KCI, 학위논문, 서지정보만 있는 논문 등) 직접 추가 */
 export async function addManualPaper(
   uid: string,
   fields: { title: string; authors: string[]; year: number | null; venue: string; doi: string | null },
@@ -213,7 +197,6 @@ export async function removePdf(uid: string, paper: Paper) {
   await updateDoc(doc(col(uid, 'papers'), paper.paperId), { hasPdf: false, pdfPath: null })
 }
 
-/** 논문과, 그 논문에 걸린 인용·메모·연결을 함께 지워요. */
 export async function deletePaper(
   uid: string,
   paper: Paper,
@@ -233,20 +216,6 @@ export async function deletePaper(
   if (paper.pdfPath) await deleteObject(storageRef(storage, paper.pdfPath)).catch(() => {})
 }
 
-// ── 인용 ──────────────────────────────────────────────
-/**
- * paperId에 대한 API 인용선을 다시 계산해요.
- * source == "api"인 것만 지우고 다시 쓰니까, 직접 표시한 인용(source: "user")은 남아요.
- */
-/**
- * 서재 안 논문들 사이의 API 인용선을 다시 계산해요.
- * 각 논문의 참고문헌 목록(refs)을 논문 문서에 저장해 두고 재사용해서,
- * 새 논문을 추가할 때는 Semantic Scholar 요청이 그 논문 1번이면 돼요.
- *
- * paperId를 주면 그 논문의 참고문헌을 새로 받고 그 논문에 닿는 인용선만,
- * null이면 모든 논문의 참고문헌을 새로 받아 전체를 갱신해요.
- * 직접 표시한 인용(source: 'user')은 건드리지 않아요.
- */
 export async function refreshCitations(
   uid: string,
   paperId: string | null,
@@ -255,17 +224,13 @@ export async function refreshCitations(
 ) {
   const all = [...new Map(library.map((p) => [p.paperId, p])).values()]
   const lib = new Set(all.map((p) => p.paperId))
-  // 참고문헌에 S2 id가 없을 때(Crossref) DOI로 서재 논문을 찾아요.
   const byDoi = new Map(all.filter((p) => p.doi).map((p) => [normDoi(p.doi)!, p.paperId]))
 
   const refs = new Map<string, string[]>()
   for (const p of all) {
-    // 다시 받는 경우: 전체 새로고침(↻) · 방금 추가/갱신한 논문 · 아직 한 번도 확인 안 한 논문.
-    // 확인해 봤는데 비어 있던 논문(ACM·IEEE 등)은 다른 논문을 추가할 때마다 다시 요청하지 않아요.
     const stale = paperId === null || p.paperId === paperId || !p.refs || (p.refs.length === 0 && !p.refsChecked)
     let list = p.refs ?? []
     if (stale) {
-      // 직접 추가한 논문에 DOI가 없으면 제목으로 Crossref에서 DOI를 찾아 저장해요.
       let doi = p.doi
       if (!doi && isManualId(p.paperId) && p.title) {
         doi = await findDoiByTitle(p.title).catch(() => null)
@@ -301,7 +266,7 @@ export async function refreshCitations(
     if (touches && c.source === 'api' && !want.has(c.citationId)) batch.delete(doc(col(uid, 'citations'), c.citationId))
   }
   for (const [id, e] of want) {
-    if (existingById.has(id)) continue // api든 user든 이미 있으면 유지
+    if (existingById.has(id)) continue
     batch.set(doc(col(uid, 'citations'), id), {
       citationId: id,
       fromPaperId: e.from,
@@ -314,14 +279,11 @@ export async function refreshCitations(
   return want.size
 }
 
-/**
- * 참고문헌 목록: Semantic Scholar 먼저, 비어 있거나(ACM·IEEE 등 출판사가 숨긴 경우) S2가 바쁘면 Crossref.
- */
 async function loadReferences(p: Pick<Paper, 'paperId' | 'doi'>): Promise<Reference[]> {
   let list: Reference[] = []
   if (!isManualId(p.paperId)) {
     try {
-      list = await getReferenceList(p.paperId) // s2.ts 큐가 1.1초 간격으로 보내요
+      list = await getReferenceList(p.paperId)
     } catch (e) {
       if (!(e instanceof S2BusyError) || !p.doi) throw e
     }
@@ -351,7 +313,6 @@ export async function deleteCitation(uid: string, id: string) {
   await b.commit()
 }
 
-// ── 메모(annotation) ─────────────────────────────────
 export async function addAnnotation(
   uid: string,
   a: Pick<Annotation, 'paperId' | 'pageNumber' | 'highlightText' | 'comment' | 'position' | 'axis'>,
@@ -383,7 +344,6 @@ function deleteLinksTouching(uid: string, batch: WriteBatch, links: Link[], id: 
   for (const l of links) if (l.sourceId === id || l.targetId === id) batch.delete(doc(col(uid, 'links'), l.linkId))
 }
 
-// ── 해석적 연결(link) ─────────────────────────────────
 export async function addLink(
   uid: string,
   sourceId: string,
@@ -417,10 +377,8 @@ export async function deleteLink(uid: string, id: string) {
 
 export type { AxisCard }
 
-// ── 그래프 위치 · 프레임 ─────────────────────────────
 export type PosUpdate = { kind: 'paper' | 'annotation'; id: string; pos: GraphPos }
 
-/** 노드 위치를 한 번에 저장해요 (Firestore batch는 500개까지라 나눠서) */
 export async function saveNodePositions(uid: string, updates: PosUpdate[]) {
   for (let i = 0; i < updates.length; i += 450) {
     const batch = writeBatch(db)
