@@ -25,6 +25,7 @@ What I asked Claude to do:
 - Support larger PDFs. Claude pointed out that sending a PDF as base64 makes it about 33% larger, so PDFs near 18 MB could exceed Gemini's request size limit. At my request, Claude changed both the six-axis draft and PDF questions to pass the file's Cloud Storage path instead. This raised the limit to 50 MB, and small PDFs fall back to the old method if the path fails.
 - Start a new chat from the bubble. At my request, Claude made clicking the bubble open a new chat named after the paper, with the pet's greeting as its first message. The "Summarize" button does the same and then asks for a summary.
 - Draft this AI use section from the chat log.
+- Draft the paragraph about scope changes since FP2. Claude compared my FP2 write-up with the current code to list what changed, and I reviewed and edited the paragraph, including the reasons for each change.
 
 Claude ran type checks after each change (and builds for the later ones), but it could not test the features in the app because it could not sign in. I tested them in the app myself.
 
